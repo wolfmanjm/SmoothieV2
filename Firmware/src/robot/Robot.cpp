@@ -1062,15 +1062,20 @@ bool Robot::handle_gcodes(GCode& gcode, OutputStream& os)
 
                 float x, y, z;
                 std::tie(x, y, z) = tool_offset;
-                if(deltas[X_AXIS] != 0) x += deltas[X_AXIS];
-                if(deltas[Y_AXIS] != 0) y += deltas[Y_AXIS];
-                if(deltas[Z_AXIS] != 0) z += deltas[Z_AXIS];
-                tool_offset = wcs_t(x, y, z);
-
                 if(gcode.get_subcode() == 2) {
-                    // we also move
+                    // incremental
+                    if(deltas[X_AXIS] != 0) x += deltas[X_AXIS];
+                    if(deltas[Y_AXIS] != 0) y += deltas[Y_AXIS];
+                    if(deltas[Z_AXIS] != 0) z += deltas[Z_AXIS];
+                    // we also move, which is NOT in the spec, but we use this for babysteps
                     delta_move(deltas, this->seek_rate / 60, 3);
+                } else {
+                    // as per linuxcnc spec, sets the tool offset of any specified axis
+                    if(gcode.has_arg('X')) x = deltas[X_AXIS];
+                    if(gcode.has_arg('Y')) y = deltas[Y_AXIS];
+                    if(gcode.has_arg('Z')) z = deltas[Z_AXIS];
                 }
+                tool_offset = wcs_t(x, y, z);
             }
             break;
 
@@ -2016,8 +2021,7 @@ bool Robot::append_milestone(const float target[], float rate_mm_s)
     }
 
     // if we are in feed hold wait here until it is released, this means that even segmented lines will pause
-    // TODO implement feed hold
-    // while(THEKERNEL->get_feed_hold()) {
+    // while(StepTicker::getInstance()->get_feed_hold()) {
     //     safe_sleep(100);
     //     // if we also got a HALT then break out of this
     //     if(halted) return false;
@@ -2059,6 +2063,8 @@ bool Robot::delta_move(const float * delta, float rate_mm_s, uint8_t naxis)
         if(!isnan(delta[i])) target[i] += delta[i];
     }
 
+    // treat it as a G0 (no laser)
+    is_g123 = false;
     // submit for planning and if moved update machine_position
     if(append_milestone(target, rate_mm_s)) {
         memcpy(machine_position, target, n_motors * sizeof(float));
@@ -2358,7 +2364,7 @@ void Robot::get_query_string(std::string & str) const
 {
     bool homing = false;
     bool running = false;
-    bool feed_hold = false;
+    bool feed_hold = StepTicker::getInstance()->get_feed_hold();
 
     // see if we are homing
     Module *m = Module::lookup("endstops");
@@ -2383,7 +2389,7 @@ void Robot::get_query_string(std::string & str) const
         str.append("Run");
     }
 
-    if(running) {
+    if(running || feed_hold) {
         float mpos[3];
         get_current_machine_position(mpos);
         // current_position/mpos includes the compensation transform so we need to get the inverse to get actual position
